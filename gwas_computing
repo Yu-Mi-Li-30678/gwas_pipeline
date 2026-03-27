@@ -1,0 +1,77 @@
+#!/bin/bash
+
+# GWAS Computing Pipeline
+# Runs the full GWAS workflow: QC → MDS → Association → Base/Target Split → PRS
+#
+# Usage: bash gwas_computing -i input_prefix -o output_prefix
+#
+# Prerequisites:
+#   - PLINK v1.9, R, and PRSice-2 available in PATH
+#   - Input PLINK binary files (.bed, .bim, .fam)
+
+# Parse options using "getopt"
+TEMP=$(getopt -o i:o: --long input:,output: -n "$0" -- "$@")
+if [ $? != 0 ]; then
+	echo "Terminating..." >&2
+	exit 1
+fi
+
+eval set -- "$TEMP"
+
+while true; do
+	case "$1" in 
+		-i | --input )
+			input_prefix="$2"
+			shift 2
+			;;
+		-o | --output )
+			output_prefix="$2"
+			shift 2
+			;;
+		-- )
+			shift
+			break
+			;;
+		* )
+			break
+			;;
+	esac
+done
+
+# Step 1: Standard GWAS QC
+bash step_1_qc_process.sh -i "${input_prefix}" -o "${output_prefix}"
+
+# Step 2: Generate MDS components for population stratification
+bash step_2_mds_generate.sh -i "${output_prefix}" -p "${input_prefix}_qc2.prune.in"
+
+# Step 3: Association analysis and plotting
+bash step_3_analysis_and_plotting.sh -i "${output_prefix}" -c "covar_mds.txt" -a
+
+# Step 4: Split samples into base and target sets for PRS
+bash step_4_split_base.sh -i "${output_prefix}"
+
+# Step 5: Polygenic Risk Score computation with PRSice-2
+bash step_5_PRSice.sh -b "base_assoc.assoc" -t "target" -o "prs_assoc_$(date +%m%d)"
+bash step_5_PRSice.sh -b "base_logi.assoc.logistic" -t "target" -c "covar_mds.txt" -o "prs_logi_$(date +%m%d)"
+
+# Step 6: Organize outputs
+rm -f ${input_prefix}_qc2* ${output_prefix}_gen*
+rm -f het_valid.sample *.log samples.txt covar_mds.txt
+
+mkdir -p "origin_input_$(date +%m%d)"
+mv ${input_prefix}.* "origin_input_$(date +%m%d)"
+mv ${output_prefix}.* "origin_input_$(date +%m%d)"
+
+mkdir -p log_file
+mv *_log_* log_file
+
+mkdir -p "PRS_results_$(date +%m%d)"
+mv base_id.txt target_id.txt prs_assoc* prs_logi_* "PRS_results_$(date +%m%d)"
+
+mkdir -p "gwas_results_$(date +%m%d)"
+mv assoc_res* logi_res* "gwas_results_$(date +%m%d)"
+mv *.jpg "gwas_results_$(date +%m%d)"
+
+rm -f target.* base.* base_assoc* base_logi*
+
+echo "Pipeline complete!"
